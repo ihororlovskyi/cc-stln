@@ -135,7 +135,7 @@ if [ -n "$session_pct$weekly_pct" ]; then
   fi
 fi
 
-# Key of the origin remote, read once: owner/repo on GitHub (an ssh alias like github-work counts),
+# Key of the origin remote, read once: owner/repo on GitHub (an ssh alias like github-acme counts),
 # `gl:<host>/<path>` for any other host (a self-hosted GitLab included; an ssh port is dropped, the
 # API is on the web host; the host starts with a letter or digit), else nothing
 remote_slug() {

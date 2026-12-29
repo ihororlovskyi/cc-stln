@@ -37,7 +37,7 @@ app feature git@github.com:acme/app.git
 sib dev git@github.com:acme/lib.git
 other dev https://github.com/sentimony/skills.git
 plain main -
-extra main git@github-work:acme/extra.git
+extra main git@github-acme:acme/extra.git
 wip dev git@github.com:acme/wip.git
 detached main git@github.com:acme/detached.git
 fetched main git@github.com:acme/fetched.git
