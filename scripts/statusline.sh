@@ -1,5 +1,8 @@
 #!/bin/sh
 input=$(cat)
+# the render never waits for the network: no transport, so git in a partial clone cannot fetch an object
+# it lacks (GIT_NO_LAZY_FETCH needs a newer git than the one of macOS)
+export GIT_ALLOW_PROTOCOL=none
 
 # everything the script prints goes through the filter at the end of the file, which draws the
 # installed version on the last line (a bare group: a pipeline, so no extra process is started for it)
@@ -287,6 +290,133 @@ pr_cached() {
   pr_label "$pr_n" "$pr_s" "" "https://github.com/$1/pull/$pr_n"
 }
 
+# lines of the files named on stdin, one per line, relative to $1; binary files count none
+count_lines() {
+  tr '\n' '\0' | ( cd "$1" && xargs -0 grep -Ihc -e '' -- 2>/dev/null ) | awk '{ n += $1 } END { print n + 0 }'
+}
+# "<removed> <added>" between a commit or tree and the working tree of <root>, tracked files only:
+# <root> <base> [pathspec...]
+diff_sum() {
+  ds_root=$1 ds_base=$2
+  shift 2
+  ds_out=$(git -C "$ds_root" --no-optional-locks diff --no-ext-diff --no-textconv --numstat "$ds_base" -- "$@" 2>/dev/null) || return 1
+  printf '%s\n' "$ds_out" | awk '{ a += $1; d += $2 } END { print d + 0, a + 0 }'
+}
+# the remote-tracking ref of the default branch of origin in the repo at $1; nothing without one
+default_ref() {
+  for dr in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
+    git -C "$1" --no-optional-locks rev-parse --verify --quiet "$dr^{commit}" > /dev/null && { echo "$dr"; return; }
+  done
+  return 1
+}
+# true when the work of <root> <branch> is merged: the PR or MR of the branch is ($pr_n and $pr_s of
+# pr_entry), or merging HEAD into the default branch of origin, as last fetched, would change nothing
+# (also after a squash; merge-tree needs git 2.38, older git sees only plain merges). A PR of the
+# default branch itself (a fork's main) says nothing about the commits made there since, and an open
+# PR is work in progress whatever its diff. The caller checks that the tree is clean for git status;
+# new files count here also when status.showUntrackedFiles hides them
+repo_merged() {
+  [ -z "$(git -C "$1" --no-optional-locks status --porcelain --untracked-files=normal 2>&1 || echo failed)" ] || return 1
+  rm_ref=$(default_ref "$1")
+  case "$pr_s" in
+    merged)
+      rm_def=$(git -C "$1" --no-optional-locks symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
+      rm_def=${rm_def:-$rm_ref}
+      case "$2" in main|master|"${rm_def#origin/}") ;; *) return 0 ;; esac ;;
+    draft|pending|approved|changes_requested) return 1 ;;
+  esac
+  [ -n "$rm_ref" ] || return 1
+  git -C "$1" --no-optional-locks merge-base --is-ancestor HEAD "$rm_ref" 2>/dev/null && return 0
+  rm_tree=$(git -C "$1" --no-optional-locks merge-tree --write-tree "$rm_ref" HEAD 2>/dev/null) || return 1
+  [ "$rm_tree" = "$(git -C "$1" --no-optional-locks rev-parse "$rm_ref^{tree}" 2>/dev/null)" ]
+}
+# "  -X +Y (-X +Y)" of the repo at $1: the lines changed against the default branch of origin (its merge
+# base with HEAD; without one, the last commit from before the session), uncommitted and untracked files included, then in brackets the
+# part made since the session start ($start). Git does not know who changed a line, so the session
+# part goes by time: commits authored before the start are left out, and so are uncommitted files
+# last written before it. Nothing is drawn for an unchanged repo or one without commits
+diff_label() {
+  dl_root=$1
+  dl_head=$(git -C "$dl_root" --no-optional-locks rev-parse --verify --quiet HEAD) || return
+  dl_base=""
+  dl_ref=$(default_ref "$dl_root") && dl_base=$(git -C "$dl_root" --no-optional-locks merge-base HEAD "$dl_ref" 2>/dev/null)
+  if [ -z "$dl_base" ] && [ -n "$start" ]; then
+    dl_base=$(git -C "$dl_root" --no-optional-locks log --first-parent --format='%H %at' HEAD 2>/dev/null |
+      awk -v s="$start" '$2 < s { print $1; exit }')
+    # every commit is of the session: the empty tree
+    dl_base=${dl_base:-$(git -C "$dl_root" --no-optional-locks hash-object -t tree /dev/null 2>/dev/null)}
+  fi
+  dl_base=${dl_base:-$dl_head}
+  # untracked files as "<mtime> <size> <path>"; at most 500, none over 1 MB, regular files only (grep
+  # follows a link out of the repo). A name with a new line gets a \1 for it, is not found and drops out
+  dl_new=$(cd "$dl_root" && git --no-optional-locks ls-files -oz --exclude-standard 2>/dev/null |
+    LC_ALL=C tr '\n' '\1' | { xargs -0 stat -f '%HT:%m %z %N' -- 2>/dev/null || :; } |
+    LC_ALL=C sed -n 's/^Regular File://p' | LC_ALL=C awk '$2 <= 1048576 && ++n <= 500')
+  # a failed diff (a partial clone lacks the objects) draws no label rather than a wrong one
+  dl_total=$(diff_sum "$dl_root" "$dl_base") || return
+  dl_untr=0
+  [ -n "$dl_new" ] && dl_untr=$(printf '%s\n' "$dl_new" | cut -d ' ' -f 3- | count_lines "$dl_root")
+  dl_sess="" dl_suntr=$dl_untr
+  if [ -n "$start" ]; then
+    # the newest commit of the branch from before the session
+    dl_from=$(git -C "$dl_root" --no-optional-locks log --first-parent --format='%H %at' "$dl_base..HEAD" 2>/dev/null |
+      awk -v s="$start" '$2 < s { print $1; exit }')
+    if [ -z "$dl_from" ]; then
+      dl_from=$dl_base
+    elif ! git -C "$dl_root" --no-optional-locks merge-base --is-ancestor "$dl_base" "$dl_from" 2>/dev/null; then
+      # the default branch was merged in after that commit: its changes are not the session's. A conflict
+      # takes the side of the branch, so no conflict markers are counted (a driver, as -X needs a newer git;
+      # the empty work tree hides a .gitattributes that names another one). When a conflict is left, or git
+      # has no --write-tree, the session part is unknown and not drawn
+      dl_tree=$(git --git-dir="$(git -C "$dl_root" rev-parse --absolute-git-dir)" --work-tree=/var/empty \
+        --no-optional-locks -c merge.default=ccstln \
+        -c merge.ccstln.driver='git merge-file -q --ours %A %O %B' \
+        merge-tree --write-tree "$dl_from" "$dl_base" 2>/dev/null) || dl_tree=""
+      dl_from=$dl_tree
+    fi
+    # tracked files left uncommitted by someone before the session, as exclude pathspecs. A deleted file
+    # (the first 100) has no time of its own: it is old when its folder has not changed since the start
+    dl_old=$(cd "$dl_root" && {
+      git --no-optional-locks diff -z --name-only --diff-filter=d HEAD 2>/dev/null | LC_ALL=C tr '\n' '\1' |
+        { xargs -0 stat -f '%m %N' -- 2>/dev/null || :; }
+      git --no-optional-locks diff -z --name-only --diff-filter=D HEAD 2>/dev/null | LC_ALL=C tr '\n\0' '\1\n' |
+        head -n 100 | while IFS= read -r dl_f; do
+          dl_d=./$dl_f
+          while [ ! -d "$dl_d" ]; do dl_d=${dl_d%/*}; done
+          printf '%s %s\n' "$(stat -f '%m' -- "$dl_d" 2>/dev/null)" "$dl_f"
+        done; } | LC_ALL=C awk -v s="$start" '/^[0-9]+ / && $1 < s' | cut -d ' ' -f 2-)
+    set --
+    if [ -n "$dl_old" ]; then
+      set -- .
+      while IFS= read -r dl_f; do
+        set -- "$@" ":(top,exclude,literal)$dl_f"
+      done <<EOF
+$dl_old
+EOF
+    fi
+    if [ -z "$dl_from" ]; then
+      :
+    elif [ "$dl_from" = "$dl_base" ] && [ $# -eq 0 ]; then
+      dl_sess=$dl_total
+    else
+      dl_sess=$(diff_sum "$dl_root" "$dl_from" "$@") || return
+    fi
+    [ -n "$dl_new" ] && dl_suntr=$(printf '%s\n' "$dl_new" | awk -v s="$start" '$1 >= s' | cut -d ' ' -f 3- | count_lines "$dl_root")
+  fi
+  LC_ALL=C awk -v t="$dl_total" -v u="$dl_untr" -v s="$dl_sess" -v v="$dl_suntr" -v g="$gray" '
+  function group(x) {
+    x = sprintf("%d", x)
+    while (x ~ /[0-9][0-9][0-9][0-9]/) sub(/[0-9][0-9][0-9]($|,)/, ",&", x)
+    return x
+  }
+  BEGIN {
+    split(t, a, " "); split(s, b, " ")
+    if (a[1] + a[2] + u + b[1] + b[2] == 0) exit
+    printf "  \033[0;31m-%s \033[0;32m+%s\033[0m", group(a[1]), group(a[2] + u)
+    if (s != "") printf " %s(-%s +%s)\033[0m", g, group(b[1]), group(b[2] + v)
+  }'
+}
+
 cwd_root=$(git -C "$cwd" --no-optional-locks rev-parse --show-toplevel 2>/dev/null)
 # the repo root, so a cd into a subdir keeps the repo name; a worktree shows its own dir
 dir=$(basename "${cwd_root:-$cwd}")
@@ -554,7 +684,7 @@ prompts_str=$(LC_ALL=C awk -v m="$marks" -v g="$gray" -v r="${leaf#-}" 'BEGIN {
   }
   printf "\033[0m"
 }')
-# line 1: "<model> <effort> · thinking:on · 13 prompts  1·4·8", thinking:no when the payload has no
+# line 1: "<model> <effort> · thinking:on · <user> · 13 prompts  1·4·8", thinking:no when the payload has no
 # thinking field. The model is left out when unknown, the dot goes with it; the prompt part
 # is left out with its dot when there are no prompts
 case "$thinking_in" in
@@ -563,12 +693,26 @@ case "$thinking_in" in
   *)     think_str=$(printf "${gray}thinking:no\033[0m") ;;
 esac
 [ -n "$model_str" ] && think_str=$(printf "%s ${gray}·\033[0m %s" "$model_str" "$think_str")
+# the login name, always drawn: it tells the machines and accounts of one person apart
+user=${USER:-$(id -un 2>/dev/null)}
+case "$user" in *[[:cntrl:]]*) user="" ;; esac
+[ -n "$user" ] && think_str=$(printf "%s ${gray}·\033[0m \033[0;37m%s\033[0m" "$think_str" "$user")
 [ -n "$prompts_str" ] && think_str=$(printf "%s ${gray}·\033[0m %s" "$think_str" "${prompts_str#  }")
 printf "%s%s\n" "$think_str" "$cost_line1"
-# line 2: the project, branch and PR
-printf "\033[1;32m➜\033[0m  $cyan%s\033[0m%s%s\n" "$(repo_link "$cwd_pslug" "$dir")" "$git_info" "$pr_str"
+# line 2: the project, branch, PR and changed lines
+cwd_diff=""
+[ -n "$cwd_root" ] && cwd_diff=$(diff_label "$cwd_root")
+printf "\033[1;32m➜\033[0m  $cyan%s\033[0m%s%s%s\n" "$(repo_link "$cwd_pslug" "$dir")" "$git_info" "$pr_str" "$cwd_diff"
 
-# one line per other repo the session edited
+# one line per other repo the session edited. Merged ones are left out on their own; the user picks
+# in /cc-stln-repos (mod/): it lists the repos of "<session_id>.rows" ("<shown|merged>", branch, name and
+# root, tab-separated) and writes "<session_id>.choice", a "show <root>" or "hide <root>" line for each
+# repo picked against its default. Both are touched at every render, so the weekly cleanup spares a live session
+rows="" choices="" tab=$(printf '\t')
+if [ -n "$session_ok" ] && [ -f "$state_dir/$session_id.choice" ]; then
+  choices=$(cat "$state_dir/$session_id.choice" 2>/dev/null)
+  touch "$state_dir/$session_id.choice" 2>/dev/null
+fi
 while IFS= read -r root; do
   [ -n "$root" ] && [ "$root" != "$cwd_root" ] && [ -d "$root" ] || continue
   # git dir and common dir (a linked worktree has its own git dir)
@@ -597,22 +741,38 @@ while IFS= read -r root; do
   repo_pr=""
   pr_n="" pr_s=""
   [ -n "$br" ] && { pr_entry "$pslug" "$br" "$root"; repo_pr=$(pr_cached "$pslug" "$br" "$root"); }
+  # finished work: merged and nothing left uncommitted, so the row is gone (a dirty tree keeps it; a
+  # removed folder never got here)
+  [ -n "$(git -C "$root" --no-optional-locks status --porcelain 2>/dev/null)" ] && dirty_root=y || dirty_root=n
+  auto=shown
+  [ "$dirty_root" = n ] && repo_merged "$root" "$br" && auto=merged
   # a linked worktree has a git dir apart from the common one; its folder name tells it from the main checkout
-  wt=""
-  dirty_wt=""
+  wt="" row_name=$name
   if [ "$gd_a" != "$gd_c" ]; then
-    [ -n "$(git -C "$root" --no-optional-locks status --porcelain 2>/dev/null)" ] && dirty_wt=y || dirty_wt=n
-    # finished work: the PR or MR of the branch is merged and the worktree has nothing left
-    # uncommitted, so the row is gone (a dirty tree keeps it; a removed folder never got here)
-    if [ "$pr_s" = merged ] && [ "$dirty_wt" = n ]; then
-      continue
-    fi
+    row_name="$name wt:$(basename "$root")"
     wt=$(printf " ${gray}wt:\033[0m$cyan%s\033[0m" "$(basename "$root")")
   fi
-  printf "${gray}↳\033[0m  $cyan%s\033[0m%s%s%s\n" "$(repo_link "$pslug" "$name")" "$wt" "$(git_label "$root" "$label" "$dirty_wt")" "$repo_pr"
+  rows="$rows$auto$tab$label$tab${row_name//$tab/ }$tab$root$nl"
+  case "$nl$choices$nl" in
+    *"${nl}hide $root$nl"*) continue ;;
+    *"${nl}show $root$nl"*) ;;
+    *) [ "$auto" = shown ] || continue ;;
+  esac
+  printf "${gray}↳\033[0m  $cyan%s\033[0m%s%s%s%s\n" "$(repo_link "$pslug" "$name")" "$wt" "$(git_label "$root" "$label" "$dirty_root")" "$repo_pr" "$(diff_label "$root")"
 done <<EOF
 $roots
 EOF
+if [ -n "$session_ok" ]; then
+  rows_state="$state_dir/$session_id.rows" rows=${rows%"$nl"}
+  rows_old=""
+  [ -f "$rows_state" ] && rows_old=$(cat "$rows_state" 2>/dev/null)
+  if [ "$rows" != "$rows_old" ]; then
+    { mkdir -p "$state_dir" && printf '%s\n' "$rows" > "$rows_state.$$" &&
+      mv -f "$rows_state.$$" "$rows_state"; } 2>/dev/null || rm -f "$rows_state.$$" 2>/dev/null
+  elif [ -n "$rows" ]; then
+    touch "$rows_state" 2>/dev/null
+  fi
+fi
 
 # the skills and memory estimates line
 # memory: the files Claude Code loads into every turn (the "Memory files" of /context), estimated
