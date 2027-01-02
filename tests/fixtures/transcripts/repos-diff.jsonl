@@ -4,3 +4,5 @@
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t8","name":"Edit","input":{"file_path":"@tmp@/localdiff/a"}}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Edit","input":{"file_path":"@tmp@/newlocal/a"}}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t10","name":"Edit","input":{"file_path":"@tmp@/resolved/a"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t11","name":"Edit","input":{"file_path":"@tmp@/partial/a"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t12","name":"Edit","input":{"file_path":"@tmp@/unsure/a"}}]}}

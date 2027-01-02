@@ -299,8 +299,8 @@ count_lines() {
 diff_sum() {
   ds_root=$1 ds_base=$2
   shift 2
-  git -C "$ds_root" --no-optional-locks diff --no-ext-diff --no-textconv --numstat "$ds_base" -- "$@" 2>/dev/null |
-    awk '{ a += $1; d += $2 } END { print d + 0, a + 0 }'
+  ds_out=$(git -C "$ds_root" --no-optional-locks diff --no-ext-diff --no-textconv --numstat "$ds_base" -- "$@" 2>/dev/null) || return 1
+  printf '%s\n' "$ds_out" | awk '{ a += $1; d += $2 } END { print d + 0, a + 0 }'
 }
 # the remote-tracking ref of the default branch of origin in the repo at $1; nothing without one
 default_ref() {
@@ -352,7 +352,8 @@ diff_label() {
   dl_new=$(cd "$dl_root" && git --no-optional-locks ls-files -oz --exclude-standard 2>/dev/null |
     LC_ALL=C tr '\n' '\1' | { xargs -0 stat -f '%HT:%m %z %N' -- 2>/dev/null || :; } |
     LC_ALL=C sed -n 's/^Regular File://p' | LC_ALL=C awk '$2 <= 1048576 && ++n <= 500')
-  dl_total=$(diff_sum "$dl_root" "$dl_base")
+  # a failed diff (a partial clone lacks the objects) draws no label rather than a wrong one
+  dl_total=$(diff_sum "$dl_root" "$dl_base") || return
   dl_untr=0
   [ -n "$dl_new" ] && dl_untr=$(printf '%s\n' "$dl_new" | cut -d ' ' -f 3- | count_lines "$dl_root")
   dl_sess="" dl_suntr=$dl_untr
@@ -364,11 +365,14 @@ diff_label() {
       dl_from=$dl_base
     elif ! git -C "$dl_root" --no-optional-locks merge-base --is-ancestor "$dl_base" "$dl_from" 2>/dev/null; then
       # the default branch was merged in after that commit: its changes are not the session's. A conflict
-      # takes the side of the branch, so no conflict markers are counted (a driver, as -X needs a newer git)
-      dl_tree=$(git -C "$dl_root" --no-optional-locks -c merge.default=ccstln \
+      # takes the side of the branch, so no conflict markers are counted (a driver, as -X needs a newer git;
+      # the empty work tree hides a .gitattributes that names another one). When a conflict is left, or git
+      # has no --write-tree, the session part is unknown and not drawn
+      dl_tree=$(git --git-dir="$(git -C "$dl_root" rev-parse --absolute-git-dir)" --work-tree=/var/empty \
+        --no-optional-locks -c merge.default=ccstln \
         -c merge.ccstln.driver='git merge-file -q --ours %A %O %B' \
-        merge-tree --write-tree "$dl_from" "$dl_base" 2>/dev/null | head -n 1)
-      dl_from=${dl_tree:-$dl_from}
+        merge-tree --write-tree "$dl_from" "$dl_base" 2>/dev/null) || dl_tree=""
+      dl_from=$dl_tree
     fi
     # tracked files left uncommitted by someone before the session, as exclude pathspecs. A deleted file
     # (the first 100) has no time of its own: it is old when its folder has not changed since the start
@@ -390,10 +394,12 @@ diff_label() {
 $dl_old
 EOF
     fi
-    if [ "$dl_from" = "$dl_base" ] && [ $# -eq 0 ]; then
+    if [ -z "$dl_from" ]; then
+      :
+    elif [ "$dl_from" = "$dl_base" ] && [ $# -eq 0 ]; then
       dl_sess=$dl_total
     else
-      dl_sess=$(diff_sum "$dl_root" "$dl_from" "$@")
+      dl_sess=$(diff_sum "$dl_root" "$dl_from" "$@") || return
     fi
     [ -n "$dl_new" ] && dl_suntr=$(printf '%s\n' "$dl_new" | awk -v s="$start" '$1 >= s' | cut -d ' ' -f 3- | count_lines "$dl_root")
   fi

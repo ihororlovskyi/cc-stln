@@ -109,13 +109,22 @@ git -C "$M" checkout -q main && seq 1 20 > "$M/main-only" && commit_at diffmerge
   GIT_AUTHOR_DATE=2026-10-20T11:20:00Z GIT_COMMITTER_DATE=2026-10-20T11:20:00Z \
     git -C "$M" -c user.name=t -c user.email=t@t merge -q --no-edit main && echo 6 >> "$M/b" || exit 1
 # resolved: the session merges a main that changed the same line, and keeps both lines
+# The merge attribute asks for the text driver of git
 R="$tmp/resolved"
-git init -q -b main "$R" && seq 1 5 > "$R/a" && commit_at resolved 2026-01-01T00:00:00Z && git -C "$R" checkout -q -b feat &&
+git init -q -b main "$R" && seq 1 5 > "$R/a" && echo '* merge' > "$R/.gitattributes" && commit_at resolved 2026-01-01T00:00:00Z && git -C "$R" checkout -q -b feat &&
   echo 6 >> "$R/a" && commit_at resolved 2026-06-01T00:00:00Z && git -C "$R" checkout -q main && echo 7 >> "$R/a" &&
   commit_at resolved 2026-10-20T11:10:00Z && git -C "$R" update-ref refs/remotes/origin/main HEAD &&
   git -C "$R" checkout -q feat || exit 1
 git -C "$R" -c user.name=t -c user.email=t@t merge -q main > /dev/null 2>&1
 seq 1 7 > "$R/a" && commit_at resolved 2026-10-20T11:20:00Z || exit 1
+# unsure: the same, with the attribute where it cannot be left out
+cp -R "$R" "$tmp/unsure" && mkdir -p "$tmp/unsure/.git/info" && echo '* merge' > "$tmp/unsure/.git/info/attributes" || exit 1
+# partial: a clone without the file contents of main, which a render must not fetch, and a new file
+git init -q -b main "$tmp/partsrc" && git -C "$tmp/partsrc" config uploadpack.allowFilter true &&
+  seq 1 5 > "$tmp/partsrc/a" && commit_at partsrc 2026-01-01T00:00:00Z && git -C "$tmp/partsrc" checkout -q -b feat &&
+  echo 6 >> "$tmp/partsrc/a" && commit_at partsrc 2026-10-20T11:30:00Z && git -C "$tmp/partsrc" checkout -q main &&
+  git clone -q --no-local --filter=blob:none -b feat "file://$tmp/partsrc" "$tmp/partial" 2> /dev/null &&
+  git -C "$tmp/partial" remote set-url origin file:///partial && echo 1 > "$tmp/partial/new" || exit 1
 # repos-choice case: repos with no uncommitted changes, by what tells their work is merged
 for d in landed squashed conflict opened forkmain keep untracked; do
   git init -q -b main "$tmp/$d" && git -C "$tmp/$d" remote add origin "git@github.com:acme/$d.git" &&
@@ -408,8 +417,8 @@ check install-migrate "$(ls "$mg" | tr '\n' ' ')| $(ls "$mg/cc-stln" | tr '\n' '
   'cc-stln settings.json settings.json.bak skills statusline.sh.bak | cc-stln.sh migrations.sh mod pr-hook.sh state subagent.sh usage-cache.json usage-fetch.sh version | pr {} | 4 2'
 mv "$mg/skills/cc-stln-repos" "$tmp/mod-link" && mkdir "$mg/skills/cc-stln-repos" && touch "$mg/skills/cc-stln-repos/mine" || exit 1
 check install-keep-skill "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2>&1 > /dev/null | grep -c 'skills/cc-stln-repos is not a link of cc-stln') $(ls "$mg/skills/cc-stln-repos")" '1 mine'
-rm -r "$mg/skills/cc-stln-repos" && ln -s "$tmp/nogit" "$mg/skills/cc-stln-repos" || exit 1
-check install-keep-link "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2>&1 > /dev/null | grep -c 'cc-stln-repos is not a link of cc-stln') $(readlink "$mg/skills/cc-stln-repos")" "1 $tmp/nogit"
+rm -r "$mg/skills/cc-stln-repos" && ln -s "$tmp/nogit/cc-stln/mod" "$mg/skills/cc-stln-repos" || exit 1
+check install-keep-link "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2>&1 > /dev/null | grep -c 'cc-stln-repos is not a link of cc-stln') $(readlink "$mg/skills/cc-stln-repos")" "1 $tmp/nogit/cc-stln/mod"
 check install-keep-subagent "$(jq -r .subagentStatusLine.command "$mg/settings.json")" 'bash ~/mine.sh'
 check install-migrate-again "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2> /dev/null | grep -c 'removed\|moved')" 0
 check install-hook "$(jq -c '[.hooks.PostToolUse[] | [.matcher, (.hooks[].command | sub(".*/"; ""))]]' "$mg/settings.json")" '[["Edit","mine"],["Bash","pr-hook.sh"]]'
