@@ -3,7 +3,8 @@
 # migrations.sh and pr-hook.sh into ~/.claude/cc-stln, writes the installed version there, wires statusLine and subagentStatusLine in
 # settings.json with a PostToolUse hook (pr-hook.sh) and runs migrations.sh, which moves an older install from
 # ~/.claude itself into cc-stln/;
-# turns off the footer PR badge in ~/.claude.json, as line 1 of the status line shows the PR.
+# copies mod/ (the /cc-stln-repos command) there too and links it from ~/.claude/skills, where Claude
+# Code loads it; turns off the footer PR badge in ~/.claude.json, as line 1 of the status line shows the PR.
 set -eu
 
 REPO="ihororlovskyi/claude-statusline"
@@ -14,6 +15,8 @@ SETTINGS="$CLAUDE_DIR/settings.json"
 DEST="$CLAUDE_DIR/cc-stln"
 # <file in scripts/>:<installed name>
 FILES="statusline.sh:cc-stln.sh subagent-statusline.sh:subagent.sh usage-fetch.sh:usage-fetch.sh migrations.sh:migrations.sh pr-hook.sh:pr-hook.sh"
+# the files of mod/, installed as cc-stln/mod
+MOD_FILES=".claude-plugin/plugin.json hooks/hooks.json hooks/register.tsx"
 
 # every step is a gray line ending in a green "success", the version line too, with a cyan name
 # and version, then a hint with /restart in the lavender Claude Code gives slash commands (256-color
@@ -30,6 +33,7 @@ command -v jq > /dev/null 2>&1 || { echo "error: jq is required (brew install jq
 mkdir -p "$CLAUDE_DIR"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/mod/.claude-plugin" "$tmp/mod/hooks"
 
 # local clone: `sh install.sh` copies files from scripts/; piped from curl: download
 repo_dir=$(cd "$(dirname "$0")" 2> /dev/null && pwd || echo "")
@@ -37,6 +41,7 @@ clone=""
 if [ -n "$repo_dir" ] && [ -f "$repo_dir/install.sh" ] && [ -f "$repo_dir/scripts/statusline.sh" ]; then
   clone=1
   for p in $FILES; do cp "$repo_dir/scripts/${p%%:*}" "$tmp/${p#*:}"; done
+  for p in $MOD_FILES; do cp "$repo_dir/mod/$p" "$tmp/mod/$p"; done
   # the tag, or how far the clone is past it (v0.0.10-2-gabc1234-dirty)
   version=$(git -C "$repo_dir" describe --tags --always --dirty 2> /dev/null || echo "local clone")
 else
@@ -44,6 +49,9 @@ else
   version=$BRANCH
   for p in $FILES; do
     curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/scripts/${p%%:*}" -o "$tmp/${p#*:}"
+  done
+  for p in $MOD_FILES; do
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/mod/$p" -o "$tmp/mod/$p"
   done
 fi
 
@@ -84,6 +92,19 @@ for p in $FILES; do
   chmod +x "$target"
   say "$target installed"
 done
+
+# a folder in skills/ with a plugin manifest loads as a plugin from the next session on; the files stay
+# in cc-stln/ and only a link goes there. Anything else of that name is the user's own and stays
+mkdir -p "$DEST/mod/.claude-plugin" "$DEST/mod/hooks" "$CLAUDE_DIR/skills"
+for p in $MOD_FILES; do cp "$tmp/mod/$p" "$DEST/mod/$p"; done
+mod=$(cd "$DEST/mod" && pwd)
+link="$CLAUDE_DIR/skills/cc-stln-repos"
+[ -e "$link" ] || [ -L "$link" ] || ln -s "$mod" "$link"
+if [ "$(readlink "$link")" = "$mod" ]; then
+  say "$DEST/mod installed, linked from $link"
+else
+  echo "warning: $link is not a link of cc-stln, kept - /cc-stln-repos is not set up" >&2
+fi
 
 # the backup is made only when the file changes, so a rerun keeps the one from before the install
 if cmp -s "$tmp/settings.json" "$SETTINGS"; then

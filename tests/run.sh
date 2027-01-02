@@ -8,9 +8,9 @@
 # is replaced with a scratch git repo on branch "feature" with an untracked file, and @tmp@ in a
 # payload, transcript, script a transcript runs (*.py) or seed with the dir of the other scratch
 # repos (session-repos cases).
-# cases/<name>.state, cases/<name>.repos and cases/<name>.rewind, if present, seed
-# cc-stln/state/<session_id>, <session_id>.repos and <session_id>.rewind of the case before it
-# runs; @line1@ in a seed is the byte size of the first
+# cases/<name>.state, cases/<name>.repos, cases/<name>.rewind and cases/<name>.choice, if present, seed
+# cc-stln/state/<session_id>, <session_id>.repos, .rewind and .choice of the case before it
+# runs; the repos-choice snapshot ends with the <session_id>.rows the render wrote; @line1@ in a seed is the byte size of the first
 # line of the case transcript. gh is a stub that fails, so no case reaches the network.
 # cc-stln/state/rate-limits (account-wide) is removed before every case and seeded from
 # cases/<name>.limits; limits-* cases append its content after the render to their snapshot.
@@ -21,6 +21,8 @@ cd "$(dirname "$0")" || exit 1
 export TZ=UTC GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # the width of the developer's terminal must not reach the cases: only cases/<name>.columns sets it
 unset COLUMNS
+# the login name on line 1
+export USER=tester
 esc=$(printf '\033')
 
 # the cache must be fresh and the repo has an absolute path, so both are built per run;
@@ -55,6 +57,8 @@ for d in glnone gldefault; do
     git -C "$tmp/$d" update-ref "refs/remotes/origin/$(git -C "$tmp/$d" symbolic-ref --short HEAD)" HEAD || exit 1
 done
 touch "$tmp/sib/untracked"
+# merged or unchanged repos keep their row only with something uncommitted
+touch "$tmp/other/untracked" "$tmp/gldefault/untracked" "$tmp/glmerged/untracked"
 # a fetch leaves FETCH_HEAD (a trace of change for a repo only Bash commands named)
 touch "$tmp/fetched/.git/FETCH_HEAD"
 # a fixed date and author keep the short hash of the detached HEAD stable
@@ -73,6 +77,67 @@ git -C "$D" worktree add -q -b done "$tmp/wt-done" &&
   touch "$tmp/wt-done-dirty/untracked" &&
   git -C "$D" worktree add -q -b done3 "$tmp/wt-gone" &&
   git -C "$D" worktree remove --force "$tmp/wt-gone" || exit 1
+# repos-diff and diff-cwd cases: branches with commits from before (June) and after the start of the
+# session (2026-10-20 11:00), against a hand-made origin/main
+commit_at() { # <dir> <date>
+  git -C "$tmp/$1" add -A && GIT_AUTHOR_DATE=$2 GIT_COMMITTER_DATE=$2 \
+    git -C "$tmp/$1" -c user.name=t -c user.email=t@t commit -q -m c
+}
+for d in diffs diffmerge; do
+  git init -q -b main "$tmp/$d" && git -C "$tmp/$d" remote add origin "git@github.com:acme/$d.git" &&
+    seq 1 10 > "$tmp/$d/a" && seq 1 5 > "$tmp/$d/b" && seq 1 5 > "$tmp/$d/c" && commit_at "$d" 2026-01-01T00:00:00Z &&
+    git -C "$tmp/$d" update-ref refs/remotes/origin/main HEAD && git -C "$tmp/$d" checkout -q -b feat &&
+    seq 11 13 >> "$tmp/$d/a" && commit_at "$d" 2026-06-01T00:00:00Z || exit 1
+done
+# diffs: a commit of the session, then uncommitted files of the session and from before it (c, old)
+sed -i '' 1,2d "$tmp/diffs/a" && commit_at diffs 2026-10-20T11:30:00Z && echo 6 >> "$tmp/diffs/b" &&
+  seq 6 9 >> "$tmp/diffs/c" && seq 1 2 > "$tmp/diffs/new file" && seq 1 7 > "$tmp/diffs/old" &&
+  printf 'x\0\n\n' > "$tmp/diffs/binary" && touch -t 202606010000 "$tmp/diffs/c" "$tmp/diffs/old" || exit 1
+# and names that look like an option or hold a new line, and a link that would be read forever
+seq 1 4 > "$tmp/diffs/-f" && seq 1 9 > "$tmp/diffs/new"$'\n'"line" && ln -s /dev/zero "$tmp/diffs/zero" || exit 1
+# localdiff: no origin, a commit from before the session and one of it; newlocal: every commit of the
+# session. The file of localdiff in sub/ was deleted before the session, "late" in it
+L="$tmp/localdiff"
+git init -q -b main "$L" && mkdir "$L/sub" && seq 1 5 > "$L/a" && seq 1 6 > "$L/sub/gone" && seq 1 3 > "$L/late" &&
+  commit_at localdiff 2026-06-01T00:00:00Z && echo 6 >> "$L/a" && commit_at localdiff 2026-10-20T11:30:00Z &&
+  touch "$L/sub/keep" && rm "$L/sub/gone" "$L/late" "$L/sub/keep" && touch -t 202606010000 "$L/sub" &&
+  git init -q -b main "$tmp/newlocal" && seq 1 5 > "$tmp/newlocal/a" && commit_at newlocal 2026-10-20T11:30:00Z || exit 1
+# diffmerge: the session merges a newer main (20 lines), then edits one line
+M="$tmp/diffmerge"
+git -C "$M" checkout -q main && seq 1 20 > "$M/main-only" && commit_at diffmerge 2026-10-20T11:10:00Z &&
+  git -C "$M" update-ref refs/remotes/origin/main HEAD && git -C "$M" checkout -q feat &&
+  GIT_AUTHOR_DATE=2026-10-20T11:20:00Z GIT_COMMITTER_DATE=2026-10-20T11:20:00Z \
+    git -C "$M" -c user.name=t -c user.email=t@t merge -q --no-edit main && echo 6 >> "$M/b" || exit 1
+# resolved: the session merges a main that changed the same line, and keeps both lines
+R="$tmp/resolved"
+git init -q -b main "$R" && seq 1 5 > "$R/a" && commit_at resolved 2026-01-01T00:00:00Z && git -C "$R" checkout -q -b feat &&
+  echo 6 >> "$R/a" && commit_at resolved 2026-06-01T00:00:00Z && git -C "$R" checkout -q main && echo 7 >> "$R/a" &&
+  commit_at resolved 2026-10-20T11:10:00Z && git -C "$R" update-ref refs/remotes/origin/main HEAD &&
+  git -C "$R" checkout -q feat || exit 1
+git -C "$R" -c user.name=t -c user.email=t@t merge -q main > /dev/null 2>&1
+seq 1 7 > "$R/a" && commit_at resolved 2026-10-20T11:20:00Z || exit 1
+# repos-choice case: repos with no uncommitted changes, by what tells their work is merged
+for d in landed squashed conflict opened forkmain keep untracked; do
+  git init -q -b main "$tmp/$d" && git -C "$tmp/$d" remote add origin "git@github.com:acme/$d.git" &&
+    seq 1 5 > "$tmp/$d/a" && commit_at "$d" 2026-01-01T00:00:00Z &&
+    git -C "$tmp/$d" update-ref refs/remotes/origin/main HEAD || exit 1
+done
+# squashed: origin/main has the change of the branch in a commit of its own, and a later one
+S="$tmp/squashed"
+git -C "$S" checkout -q -b feat && echo 6 >> "$S/a" && commit_at squashed 2026-06-01T00:00:00Z &&
+  git -C "$S" checkout -q main && echo 6 >> "$S/a" && commit_at squashed 2026-06-02T00:00:00Z &&
+  echo b > "$S/b" && commit_at squashed 2026-06-03T00:00:00Z &&
+  git -C "$S" update-ref refs/remotes/origin/main HEAD && git -C "$S" checkout -q feat || exit 1
+# conflict: origin/main changed the same line otherwise; forkmain: a commit on main not pushed yet,
+# with a merged PR of a fork's main in the cache; opened: no change yet, its PR is open
+C="$tmp/conflict"
+git -C "$C" checkout -q -b feat && echo 6 >> "$C/a" && commit_at conflict 2026-06-01T00:00:00Z &&
+  git -C "$C" checkout -q main && echo 7 >> "$C/a" && commit_at conflict 2026-06-02T00:00:00Z &&
+  git -C "$C" update-ref refs/remotes/origin/main HEAD && git -C "$C" checkout -q feat &&
+  echo 6 >> "$tmp/forkmain/a" && commit_at forkmain 2026-06-01T00:00:00Z &&
+  git -C "$tmp/opened" checkout -q -b feat || exit 1
+# a new file git status is told not to show
+git -C "$tmp/untracked" config status.showUntrackedFiles no && touch "$tmp/untracked/new" || exit 1
 mkdir "$tmp/bin" && printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/gh" && chmod +x "$tmp/bin/gh" &&
   cp "$tmp/bin/gh" "$tmp/bin/glab" || exit 1
 printf '#!/bin/sh\n[ "$*" = +%%s ] && [ -n "$FAKE_NOW" ] && exec echo "$FAKE_NOW"\nexec /bin/date "$@"\n' > "$tmp/bin/date" &&
@@ -126,6 +191,10 @@ gl:gitlab.example.com/grp/three feat3 $now - -
 gl:gitlab.example.com/grp/four main $now - -
 gl:gitlab.example.com/grp/five feat5 $now 4 merged
 gl:gitlab.example.com/grp/six feat6 $now ? ?
+acme/diffs feat $now 62 draft
+acme/diffmerge feat $now 63 pending
+acme/forkmain main $now 64 merged
+acme/opened feat $now 65 draft
 acme/detached done $now 21 merged
 acme/detached done2 $now 22 merged
 acme/detached done3 $now 23 merged
@@ -189,7 +258,7 @@ for f in cases/*.json; do
     mkdir -p "$config/cc-stln/state" &&
       sed -e "s#@fp@#$fp#g" -e "s#@line1@#$line1#g" "cases/$name.tok" > "$config/cc-stln/state/tok-$tk" || exit 1
   fi
-  for ext in state repos rewind; do
+  for ext in state repos rewind choice; do
     [ -f "cases/$name.$ext" ] || continue
     sid=$(printf '%s' "$payload" | jq -r .session_id)
     line1=$(head -n 1 "$(printf '%s' "$payload" | jq -r .transcript_path)" 2>/dev/null | wc -c | tr -d ' ')
@@ -230,6 +299,7 @@ for f in cases/*.json; do
     sed -E -e "s/(rest:).*($esc\\[0;36mcc-stln.*)/\\1 <date-dependent> \\2/" -e t -e 's/(rest:).*/\1 <date-dependent>/')
   case "$name" in
     limits-*) actual=$(printf '%s\nrate-limits: %s' "$actual" "$(cat "$limits" 2>/dev/null || echo none)") ;;
+    repos-choice) actual=$(printf '%s\nrows:\n%s' "$actual" "$(sed "s#$tmp#@tmp@#" "$config/cc-stln/state/repos-choice.rows" 2>&1)") ;;
   esac
   expected="expected/$name.txt"
   if [ -n "$update" ]; then
@@ -320,7 +390,10 @@ mkdir "$ic" || exit 1
 want=$(git -C .. describe --tags --always --dirty 2> /dev/null || echo "local clone")
 inst_out=$(CLAUDE_CONFIG_DIR="$ic" sh ../install.sh 2> /dev/null)
 check install-version-file "$(head -n 1 "$ic/cc-stln/version" 2>&1)" "$want"
-check install-output-lines "$(printf '%s\n' "$inst_out" | grep -c .) $(printf '%s\n' "$inst_out" | grep -c statusline-version)" "8 0"
+check install-output-lines "$(printf '%s\n' "$inst_out" | grep -c .) $(printf '%s\n' "$inst_out" | grep -c statusline-version)" "9 0"
+# the mod of /cc-stln-repos is linked into skills/; a folder of the user's own of that name stays
+check install-mod "$(cd "$ic/skills/cc-stln-repos" && find . -type f | sort | tr '\n' ' ')" \
+  './.claude-plugin/plugin.json ./hooks/hooks.json ./hooks/register.tsx '
 # an install of before v0.0.29 in the config dir itself moves into cc-stln/: caches kept, old files gone
 mg="$tmp/migrate-config"
 mkdir -p "$mg/statusline-state" || exit 1
@@ -332,7 +405,11 @@ echo pr > "$mg/statusline-state/pr-cache" && echo '{}' > "$mg/usage-cache.json" 
 echo '{"subagentStatusLine":{"type":"command","command":"bash ~/mine.sh"},"hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"mine"}]}]}}' > "$mg/settings.json" || exit 1
 mg_out=$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2> /dev/null)
 check install-migrate "$(ls "$mg" | tr '\n' ' ')| $(ls "$mg/cc-stln" | tr '\n' ' ')| $(cat "$mg/cc-stln/state/pr-cache" "$mg/cc-stln/usage-cache.json" | tr '\n' ' ')| $(printf '%s\n' "$mg_out" | grep -c 'removed · success$') $(printf '%s\n' "$mg_out" | grep -c 'moved to')" \
-  'cc-stln settings.json settings.json.bak statusline.sh.bak | cc-stln.sh migrations.sh pr-hook.sh state subagent.sh usage-cache.json usage-fetch.sh version | pr {} | 4 2'
+  'cc-stln settings.json settings.json.bak skills statusline.sh.bak | cc-stln.sh migrations.sh mod pr-hook.sh state subagent.sh usage-cache.json usage-fetch.sh version | pr {} | 4 2'
+mv "$mg/skills/cc-stln-repos" "$tmp/mod-link" && mkdir "$mg/skills/cc-stln-repos" && touch "$mg/skills/cc-stln-repos/mine" || exit 1
+check install-keep-skill "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2>&1 > /dev/null | grep -c 'skills/cc-stln-repos is not a link of cc-stln') $(ls "$mg/skills/cc-stln-repos")" '1 mine'
+rm -r "$mg/skills/cc-stln-repos" && ln -s "$tmp/nogit" "$mg/skills/cc-stln-repos" || exit 1
+check install-keep-link "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2>&1 > /dev/null | grep -c 'cc-stln-repos is not a link of cc-stln') $(readlink "$mg/skills/cc-stln-repos")" "1 $tmp/nogit"
 check install-keep-subagent "$(jq -r .subagentStatusLine.command "$mg/settings.json")" 'bash ~/mine.sh'
 check install-migrate-again "$(CLAUDE_CONFIG_DIR="$mg" sh ../install.sh 2> /dev/null | grep -c 'removed\|moved')" 0
 check install-hook "$(jq -c '[.hooks.PostToolUse[] | [.matcher, (.hooks[].command | sub(".*/"; ""))]]' "$mg/settings.json")" '[["Edit","mine"],["Bash","pr-hook.sh"]]'

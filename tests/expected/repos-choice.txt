@@ -1,0 +1,19 @@
+[0;35mOpus 5.5[0m [0;35mmedium[0m [0;90m·[0m [0;90mthinking:[0m[0;36mon[0m [0;90m·[0m [0;37mtester[0m [0;90m·[0m [0;37m1[0m [0;90mprompt[0m
+[1;32m➜[0m  [0;36mproject[0m
+[0;90m↳[0m  [0;36m]8;;https://github.com/acme/conflictacme/conflict]8;;[0m [1;34mgit:([0;31mfeat[1;34m)[0m  [0;31m-0 [0;32m+1[0m
+[0;90m↳[0m  [0;36m]8;;https://github.com/acme/openedacme/opened]8;;[0m [1;34mgit:([0;31mfeat[1;34m)[0m [0;90m·[0m [0;90m]8;;https://github.com/acme/opened/pull/65PR #65 draft]8;;[0m
+[0;90m↳[0m  [0;36m]8;;https://github.com/acme/forkmainacme/forkmain]8;;[0m [1;34mgit:([0;31mmain[1;34m)[0m [0;90m·[0m [0;35m]8;;https://github.com/acme/forkmain/pull/64PR #64 merged]8;;[0m  [0;31m-0 [0;32m+1[0m
+[0;90m↳[0m  [0;36m]8;;https://github.com/acme/keepacme/keep]8;;[0m [1;34mgit:([0;31mmain[1;34m)[0m
+[0;90m↳[0m  [0;36m]8;;https://github.com/acme/untrackedacme/untracked]8;;[0m [1;34mgit:([0;31mmain[1;34m)[0m
+      [0m [0;90mskills: ~195 tok ~0.1%[0m
+      [0m[0;90msession:[0m[0;32m░░░░░░░░░░[0m [0;37m5%[0m  [0;32m10,000[0m [0;90mtok /200k[0m
+      [0m   [0;90mrest: <date-dependent>
+rows:
+merged	main	acme/landed	@tmp@/landed
+merged	feat	acme/squashed	@tmp@/squashed
+shown	feat	acme/conflict	@tmp@/conflict
+shown	feat	acme/opened	@tmp@/opened
+shown	main	acme/forkmain	@tmp@/forkmain
+merged	main	acme/keep	@tmp@/keep
+shown	dev	acme/wip	@tmp@/wip
+shown	main	acme/untracked	@tmp@/untracked

@@ -1,0 +1,6 @@
+{"type":"user","timestamp":"2026-10-20T11:00:00.000Z","message":{"role":"user","content":"x"},"promptId":"p1"}
+{"type":"assistant","cwd":"@tmp@","message":{"content":[{"type":"tool_use","id":"t","name":"Edit","input":{"file_path":"@tmp@/diffs/b"}}]}}
+{"type":"assistant","cwd":"@tmp@","message":{"content":[{"type":"tool_use","id":"t","name":"Edit","input":{"file_path":"@tmp@/diffmerge/b"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t8","name":"Edit","input":{"file_path":"@tmp@/localdiff/a"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Edit","input":{"file_path":"@tmp@/newlocal/a"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t10","name":"Edit","input":{"file_path":"@tmp@/resolved/a"}}]}}
